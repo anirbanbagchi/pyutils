@@ -1,0 +1,121 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyutils-de"
+version = "0.3.0"
+description = "Data Engineering utility library: multi-DB connectors for Databricks"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.8"
+authors = [{ name = "Data Engineering Team", email = "de-team@company.com" }]
+keywords = ["databricks", "data-engineering", "sql", "mssql", "mysql", "postgresql", "dynamodb", "aws", "azure"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Database",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+# Core: only boto3 is always required (DynamoDB is a first-class feature).
+# All RDBMS drivers are optional extras to minimize Databricks cluster startup time.
+dependencies = [
+    "boto3>=1.26",
+    "botocore>=1.29",
+]
+
+[project.optional-dependencies]
+mssql      = ["pyodbc>=4.0"]
+mysql      = ["mysql-connector-python>=8.0"]
+postgres   = ["psycopg2-binary>=2.9"]
+pandas     = ["pandas>=1.5"]
+spark      = ["pyspark>=3.3"]
+encryption = ["cryptography>=41"]
+gcs        = ["google-cloud-storage>=2.0"]
+all = [
+    "pyodbc>=4.0",
+    "mysql-connector-python>=8.0",
+    "psycopg2-binary>=2.9",
+    "pandas>=1.5",
+    "cryptography>=41",
+    "google-cloud-storage>=2.0",
+]
+dev = [
+    "pytest>=7",
+    "pytest-cov>=4",
+    "pytest-mock>=3",
+    "moto[dynamodb,s3]>=4",
+    "mypy>=1.0",
+    "black>=23",
+    "isort>=5",
+    "flake8>=6",
+    "build>=0.10",
+    "twine>=4",
+    "pandas>=1.5",
+    "boto3-stubs[dynamodb,s3]",
+    "cryptography>=41",
+]
+
+[project.urls]
+"Homepage"    = "https://dev.azure.com/yourorg/pyutils"
+"Bug Tracker" = "https://dev.azure.com/yourorg/pyutils/_workitems"
+"Source"      = "https://dev.azure.com/yourorg/pyutils/_git/pyutils"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pyutils = ["py.typed"]
+
+# ── Tool configurations ────────────────────────────────────────────────────
+
+[tool.black]
+line-length = 100
+target-version = ["py38", "py39", "py310", "py311"]
+
+[tool.isort]
+profile = "black"
+line_length = 100
+
+[tool.mypy]
+python_version = "3.8"
+strict = true
+ignore_missing_imports = true
+warn_return_any = true
+warn_unused_configs = true
+
+[[tool.mypy.overrides]]
+module = [
+    "pyodbc", "mysql.connector", "psycopg2", "psycopg2.extras",
+    "boto3", "botocore.*", "moto",
+    "cryptography.*", "delta.*", "pyspark.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths  = ["tests/unit"]
+addopts    = "--cov=pyutils --cov-report=xml --cov-report=term-missing -v"
+markers    = [
+    "integration: requires live database infrastructure (deselect with -m 'not integration')",
+    "databricks: requires a live Databricks cluster",
+]
+
+[tool.coverage.run]
+source = ["src/pyutils"]
+omit   = ["*/tests/*", "*/_version.py"]
+
+[tool.coverage.report]
+show_missing   = true
+skip_covered   = false
+fail_under     = 55
+# Note: delta.py, storage.py, and spark_jdbc.py contain Spark/Delta-dependent
+# code that cannot be unit-tested without a live cluster. Coverage reflects
+# pure-Python logic only. Integration tests cover the Spark paths.

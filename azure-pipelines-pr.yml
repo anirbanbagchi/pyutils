@@ -1,0 +1,69 @@
+# azure-pipelines-pr.yml
+# ─────────────────────────────────────────────────────────────────────────────
+# pyutils-de PR Validation Pipeline
+#
+# Runs on every pull request to main and release/* branches.
+# Performs lint, type-check, and unit tests — no build or publish.
+# All checks must pass before a PR can be merged.
+# ─────────────────────────────────────────────────────────────────────────────
+
+trigger: none
+
+pr:
+  branches:
+    include:
+      - main
+      - "release/*"
+  drafts: false
+
+variables:
+  PYTHON_VERSION: "3.10"
+  PIP_CACHE_DIR: $(Pipeline.Workspace)/.pip
+
+pool:
+  vmImage: "ubuntu-latest"
+
+steps:
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: $(PYTHON_VERSION)
+    displayName: "Use Python $(PYTHON_VERSION)"
+
+  - task: Cache@2
+    inputs:
+      key: 'pip | "$(Agent.OS)" | pyproject.toml'
+      restoreKeys: 'pip | "$(Agent.OS)"'
+      path: $(PIP_CACHE_DIR)
+    displayName: "Cache pip packages"
+
+  - script: |
+      pip install --upgrade pip
+      pip install -e ".[dev]"
+    displayName: "Install package and dev dependencies"
+
+  - script: black --check --diff src/ tests/
+    displayName: "black: format check"
+
+  - script: isort --check-only --diff src/ tests/
+    displayName: "isort: import order check"
+
+  - script: flake8 src/ tests/ --max-line-length=100 --extend-ignore=E203,W503
+    displayName: "flake8: style check"
+
+  - script: mypy src/
+    displayName: "mypy: type check"
+
+  - script: |
+      pytest tests/unit/ \
+        --junitxml=test-results.xml \
+        -v \
+        --tb=short
+    displayName: "Unit tests"
+
+  - task: PublishTestResults@2
+    condition: always()
+    inputs:
+      testResultsFormat: "JUnit"
+      testResultsFiles: "test-results.xml"
+      testRunTitle: "PR Unit Tests"
+    displayName: "Publish test results"

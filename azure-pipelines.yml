@@ -1,0 +1,249 @@
+# azure-pipelines.yml
+# ─────────────────────────────────────────────────────────────────────────────
+# pyutils-de CI/CD Pipeline — Main Branch
+#
+# Triggers on merges to main. Runs the full pipeline:
+#   Stage 1 (Validate): lint, type-check, multi-Python unit test matrix
+#   Stage 2 (Build):    build wheel + sdist, validate with twine
+#   Stage 3 (Publish):  upload to Azure Artifacts feed (gated by ADO environment)
+#
+# PR validation is handled by azure-pipelines-pr.yml (no publish step).
+# ─────────────────────────────────────────────────────────────────────────────
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    exclude:
+      - docs/**
+      - "*.md"
+      - CHANGELOG.md
+
+pr: none
+
+variables:
+  FEED_NAME: "pyutils-feed"
+  ARTIFACTS_ORG_URL: "https://pkgs.dev.azure.com/yourorg"
+  PYTHON_VERSION: "3.10"
+  PIP_CACHE_DIR: $(Pipeline.Workspace)/.pip
+
+pool:
+  vmImage: "ubuntu-latest"
+
+stages:
+
+  # ── Stage 1: Validate ──────────────────────────────────────────────────────
+  - stage: Validate
+    displayName: "Lint, Type-check, and Test"
+    jobs:
+
+      - job: Lint
+        displayName: "Code Style and Format Check"
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: $(PYTHON_VERSION)
+            displayName: "Use Python $(PYTHON_VERSION)"
+
+          - script: pip install black isort flake8
+            displayName: "Install lint tools"
+
+          - script: black --check --diff src/ tests/
+            displayName: "black: format check"
+
+          - script: isort --check-only --diff src/ tests/
+            displayName: "isort: import order check"
+
+          - script: |
+              flake8 src/ tests/ \
+                --max-line-length=100 \
+                --extend-ignore=E203,W503 \
+                --count \
+                --statistics
+            displayName: "flake8: style check"
+
+      - job: TypeCheck
+        displayName: "mypy Static Type Check"
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: $(PYTHON_VERSION)
+
+          - script: pip install -e ".[dev]"
+            displayName: "Install package and dev dependencies (includes mypy and stubs)"
+
+          - script: mypy src/
+            displayName: "mypy: type check"
+
+      - job: UnitTests
+        displayName: "Unit Tests"
+        strategy:
+          matrix:
+            Python38:
+              PYTHON_VERSION_MATRIX: "3.8"
+            Python39:
+              PYTHON_VERSION_MATRIX: "3.9"
+            Python310:
+              PYTHON_VERSION_MATRIX: "3.10"
+            Python311:
+              PYTHON_VERSION_MATRIX: "3.11"
+            Python312:
+              PYTHON_VERSION_MATRIX: "3.12"
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: $(PYTHON_VERSION_MATRIX)
+            displayName: "Use Python $(PYTHON_VERSION_MATRIX)"
+
+          - task: Cache@2
+            inputs:
+              key: 'pip | "$(Agent.OS)" | "$(PYTHON_VERSION_MATRIX)" | pyproject.toml'
+              restoreKeys: 'pip | "$(Agent.OS)" | "$(PYTHON_VERSION_MATRIX)"'
+              path: $(PIP_CACHE_DIR)
+            displayName: "Cache pip packages"
+
+          - script: |
+              pip install --upgrade pip
+              pip install -e ".[dev]"
+            displayName: "Install package and dev dependencies"
+
+          - script: |
+              pytest tests/unit/ \
+                --cov=pyutils \
+                --cov-report=xml:coverage.xml \
+                --cov-report=html:htmlcov \
+                --junitxml=test-results.xml \
+                -v \
+                --tb=short
+            displayName: "Run unit tests with coverage"
+
+          - task: PublishTestResults@2
+            condition: always()
+            inputs:
+              testResultsFormat: "JUnit"
+              testResultsFiles: "test-results.xml"
+              testRunTitle: "Unit Tests (Python $(PYTHON_VERSION_MATRIX))"
+            displayName: "Publish test results"
+
+          - task: PublishPipelineArtifact@1
+            condition: always()
+            inputs:
+              targetPath: "coverage.xml"
+              artifact: "coverage-$(PYTHON_VERSION_MATRIX)"
+              publishLocation: "pipeline"
+            displayName: "Publish coverage XML artifact"
+
+  # ── Stage 2: Build ─────────────────────────────────────────────────────────
+  - stage: Build
+    displayName: "Build Distribution Package"
+    dependsOn: Validate
+    condition: succeeded()
+    jobs:
+      - job: BuildPackage
+        displayName: "Build wheel and sdist"
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: $(PYTHON_VERSION)
+
+          - script: pip install build twine
+            displayName: "Install build tools"
+
+          - script: python -m build --outdir dist/
+            displayName: "Build .whl and .tar.gz"
+
+          - script: |
+              echo "── Distribution contents ──────────────────"
+              ls -lh dist/
+              echo ""
+              echo "── Twine validation ───────────────────────"
+              twine check dist/*
+            displayName: "Validate distribution artifacts"
+
+          # Check if the version being built already exists in the feed.
+          # Sets the SKIP_PUBLISH variable to prevent duplicate upload errors.
+          - script: |
+              NEW_VERSION=$(PYTHONPATH=src python -c "from pyutils._version import __version__; print(__version__)")
+              echo "Building version: $NEW_VERSION"
+              echo "##vso[task.setvariable variable=PACKAGE_VERSION;isOutput=true]$NEW_VERSION"
+
+              pip install requests
+              FEED_CHECK=$(python -c "
+              import requests, sys
+              resp = requests.get(
+                  'https://pkgs.dev.azure.com/yourorg/_packaging/$(FEED_NAME)/pypi/simple/pyutils-de/',
+                  timeout=10
+              )
+              print('exists' if '$NEW_VERSION' in resp.text else 'new')
+              " 2>/dev/null || echo "new")
+
+              if [ "$FEED_CHECK" = "exists" ]; then
+                  echo "##vso[task.logissue type=warning]Version $NEW_VERSION already in feed. Skipping publish."
+                  echo "##vso[task.setvariable variable=SKIP_PUBLISH;isOutput=true]true"
+              else
+                  echo "##vso[task.setvariable variable=SKIP_PUBLISH;isOutput=true]false"
+              fi
+            name: VersionCheck
+            displayName: "Check version in feed"
+
+          - task: PublishBuildArtifacts@1
+            inputs:
+              PathtoPublish: "dist/"
+              ArtifactName: "python-packages"
+              publishLocation: "Container"
+            displayName: "Publish dist/ as pipeline artifact"
+
+  # ── Stage 3: Publish to Azure Artifacts ────────────────────────────────────
+  - stage: Publish
+    displayName: "Publish to Azure Artifacts"
+    dependsOn: Build
+    condition: |
+      and(
+        succeeded(),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+        ne(dependencies.Build.outputs['BuildPackage.VersionCheck.SKIP_PUBLISH'], 'true')
+      )
+    jobs:
+      - deployment: PublishFeed
+        displayName: "Upload to $(FEED_NAME)"
+        # This environment must be created in Azure DevOps under Pipelines > Environments.
+        # Add an approval check to require a manual gate before production publish.
+        environment: "production-artifacts"
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: UsePythonVersion@0
+                  inputs:
+                    versionSpec: $(PYTHON_VERSION)
+
+                - download: current
+                  artifact: python-packages
+                  displayName: "Download built packages"
+
+                - task: TwineAuthenticate@1
+                  displayName: "Authenticate to Azure Artifacts feed"
+                  inputs:
+                    artifactFeed: "$(FEED_NAME)"
+
+                - script: pip install twine
+                  displayName: "Install twine"
+
+                - script: |
+                    twine upload \
+                      --repository "$(FEED_NAME)" \
+                      --config-file "$(PYPIRC_PATH)" \
+                      --verbose \
+                      "$(Pipeline.Workspace)/python-packages"/*
+                  displayName: "Upload packages to Azure Artifacts"
+
+                - script: |
+                    # Extract version from the wheel filename (pyutils_de-{version}-py3-none-any.whl)
+                    VERSION=$(ls "$(Pipeline.Workspace)/python-packages/"*.whl \
+                      | head -1 \
+                      | sed 's/.*pyutils_de-\([^-]*\)-.*/\1/')
+                    echo "Successfully published pyutils-de==$VERSION to feed $(FEED_NAME)"
+                    echo "Install with:"
+                    echo "  pip install --index-url $(ARTIFACTS_ORG_URL)/_packaging/$(FEED_NAME)/pypi/simple/ pyutils-de==$VERSION"
+                  displayName: "Print install instructions"
